@@ -1,0 +1,50 @@
+name: Check WhatsApp sender access
+on: workflow_dispatch
+permissions: {}
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: production
+    steps:
+      - name: Check access without sending messages
+        env:
+          TOKEN: ${{ secrets.WHATSAPP_ACCESS_TOKEN }}
+          PHONE_ID: ${{ vars.WHATSAPP_PHONE_NUMBER_ID }}
+          VERSION: ${{ vars.WHATSAPP_GRAPH_VERSION }}
+        run: |
+          python3 - <<'PY'
+          import http.client, json, os, re
+          token, phone, version = (os.environ[k] for k in ('TOKEN','PHONE_ID','VERSION'))
+          if not re.fullmatch(r'[0-9]+', phone) or not re.fullmatch(r'v[0-9]+\.[0-9]+', version):
+              raise SystemExit('Invalid sender configuration')
+          if not token or not token.isascii() or any(c.isspace() for c in token):
+              raise SystemExit('Missing token or invalid characters')
+          def check(label, path):
+              conn = http.client.HTTPSConnection('graph.facebook.com', timeout=15)
+              try:
+                  conn.request('GET', f'/{version}/{path}', headers={'Authorization':'Bearer '+token})
+                  r = conn.getresponse()
+                  d = json.loads(r.read())
+                  err = d.get('error', {})
+                  codes = [v for v in (err.get('code'),err.get('error_subcode')) if type(v) is int]
+                  print(label, 'HTTP', r.status, 'Meta codes', codes)
+                  return d if r.status == 200 else {}
+              except Exception:
+                  raise SystemExit('Meta access check unavailable') from None
+              finally:
+                  conn.close()
+          sender = check('Sender', phone+'?fields=id')
+          if sender.get('id') != phone:
+              check('Identity','me?fields=id')
+              raise SystemExit('Could not verify sender access')
+          details = check('Registration',phone+'?fields=status,code_verification_status')
+          for key in ('status','code_verification_status'):
+              if details.get(key) in ('CONNECTED','DISCONNECTED','BANNED','RESTRICTED','PENDING','VERIFIED','NOT_VERIFIED','EXPIRED','UNVERIFIED','FLAGGED','OFFLINE'):
+                  print(key, details[key])
+          result = check('Permissions','me/permissions')
+          if 'data' in result:
+              for scope in ('whatsapp_business_messaging','whatsapp_business_management'):
+                  print(scope, 'granted' if any(x.get('permission') == scope and x.get('status') == 'granted' for x in result['data']) else 'not confirmed')
+          PY
