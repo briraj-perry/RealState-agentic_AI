@@ -72,6 +72,7 @@ async function api(path, options={}) {
 function showLogin() { if(!$('#login-dialog').open) $('#login-dialog').showModal(); }
 function pageName() { return Object.hasOwn(pages,location.hash.slice(1)) ? location.hash.slice(1) : 'overview'; }
 async function navigate() {
+  deferredPoll = null;
   clearTimeout(state.timer);
   state.page=pageName(); const nonce=++state.nonce;
   window.scrollTo(0,0);
@@ -91,9 +92,33 @@ async function navigate() {
     bind('#retry','click',navigate);
   }
 }
+// An unattended dashboard must not keep Cloud Run awake. Resume the same
+// poll on activity so a draft reply or unfinished form stays intact.
+let lastActivity = Date.now();
+let deferredPoll = null;
+function schedulePoll(callback, delay) {
+  deferredPoll = null;
+  state.timer = setTimeout(() => {
+    if (document.hidden || Date.now() - lastActivity >= 300000) {
+      deferredPoll = callback;
+      return;
+    }
+    callback();
+  }, delay);
+}
+function resumePolling() {
+  if (document.hidden) return;
+  lastActivity = Date.now();
+  const poll = deferredPoll;
+  deferredPoll = null;
+  if (state.key && poll) poll();
+}
+for (const event of ['visibilitychange','pointerdown','pointermove','keydown','scroll','touchstart']) {
+  document.addEventListener(event, resumePolling, {passive:true, capture:true});
+}
 function scheduleOverview(nonce) {
   clearTimeout(state.timer);
-  state.timer=setTimeout(async()=>{if(state.page!=='overview'||nonce!==state.nonce||!state.key)return;try{await renderOverview(nonce);}catch(error){toast('Overview could not refresh: '+error.message);if(state.key&&nonce===state.nonce)scheduleOverview(nonce);}},5000);
+  schedulePoll(async()=>{if(state.page!=='overview'||nonce!==state.nonce||!state.key)return;try{await renderOverview(nonce);}catch(error){toast('Overview could not refresh: '+error.message);if(state.key&&nonce===state.nonce)scheduleOverview(nonce);}},5000);
 }
 function openBuyerLinks() {
   document.querySelectorAll('[data-open-buyer]').forEach(link=>link.addEventListener('click',()=>{state.focusReply=true;state.selectedPhone=link.dataset.openBuyer;state.conversationTab='messages';}));
@@ -525,7 +550,7 @@ async function paintConversation(nonce) {
 }
 function scheduleConversation(nonce,phone,snapshot) {
   clearTimeout(state.timer);
-  state.timer=setTimeout(async()=>{
+  schedulePoll(async()=>{
     if(state.page!=='conversations'||nonce!==state.nonce||phone!==state.selectedPhone)return;
     try{
       if(state.humanSending){scheduleConversation(nonce,phone,snapshot);return;}
@@ -582,7 +607,7 @@ async function loadTestData() {
   document.querySelectorAll('[data-prompt]').forEach(b=>b.addEventListener('click',()=>{ $('#chat-input').value=b.dataset.prompt;$('#chat-input').focus();}));
   document.querySelectorAll('[data-confirm]').forEach(b=>b.addEventListener('click',()=>sendTestMessage('Yes').catch(e=>toast(e.message))));
   document.querySelectorAll('[data-ask-property]').forEach(b=>b.addEventListener('click',()=>{$('#chat-input').value='Tell me more about property '+b.dataset.askProperty;$('#chat-input').focus();}));
-  if(conversation.paused&&!state.pending[phone]){clearTimeout(state.timer);state.timer=setTimeout(()=>{if(state.page==='test'&&state.testPhone===phone)loadTestData().catch(error=>toast(error.message));},4000);}
+  if(conversation.paused&&!state.pending[phone]){clearTimeout(state.timer);schedulePoll(()=>{if(state.page==='test'&&state.testPhone===phone)loadTestData().catch(error=>toast(error.message));},4000);}
 }
 async function queuePropertyAction(action) {
   const phone=state.testPhone;if(!phone||state.pending[phone])return;
@@ -601,7 +626,7 @@ async function sendTestMessage(text) {
 function pollTest() {
   clearTimeout(state.timer);
   const phone=state.testPhone;const eventId=state.pending[phone];if(!eventId||state.page!=='test')return;
-  state.timer=setTimeout(async()=>{
+  schedulePoll(async()=>{
     try {
       const job=await api('/jobs/'+encodeURIComponent(eventId));
       const terminal=['done','failed','suppressed'].includes(job.state);

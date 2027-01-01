@@ -100,15 +100,26 @@ jobs:
           gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
           docker build --tag "$IMAGE" .
           docker push "$IMAGE"
+      # Keep CPU for the post-webhook worker only while an instance exists.
       - name: Deploy minimal app container
         run: |
           gcloud run deploy "$CLOUD_RUN_SERVICE" --project="$GCP_PROJECT_ID" --region="$GCP_REGION" \
             --image="$IMAGE" --service-account="$RUNTIME_SERVICE_ACCOUNT" \
             --env-vars-file="$RUNNER_TEMP/estate-runtime.json" \
             --allow-unauthenticated --execution-environment=gen2 --no-cpu-throttling \
-            --scaling=auto --min=1 --max=1 --max-instances=1 --cpu=1 --memory=512Mi --concurrency=2 --timeout=300 --quiet
+            --scaling=auto --min=0 --min-instances=0 --max=1 --max-instances=1 --cpu=1 --memory=512Mi --concurrency=2 --timeout=300 --quiet
           SERVICE_URL="$(gcloud run services describe "$CLOUD_RUN_SERVICE" --project="$GCP_PROJECT_ID" \
             --region="$GCP_REGION" --format='value(status.url)')"
+          # Verify both scaling levels without logging the service environment.
+          gcloud run services describe "$CLOUD_RUN_SERVICE" --project="$GCP_PROJECT_ID" \
+            --region="$GCP_REGION" --format=json | python -c '
+          import json, sys
+          service = json.load(sys.stdin)
+          for obj, key in [(service, "run.googleapis.com/minScale"),
+                           (service["spec"]["template"], "autoscaling.knative.dev/minScale")]:
+              if int(obj["metadata"].get("annotations", {}).get(key, 0)) != 0:
+                  sys.exit("A minimum instance count is still set")
+          print("Scale to zero enabled at service and revision levels")'
           echo "SERVICE_URL=$SERVICE_URL" >> "$GITHUB_ENV"
       - name: Remove temporary runtime configuration
         if: always()

@@ -20,11 +20,17 @@ connectors or Cloud NAT. Cloud Run's platform networking and standard runtime lo
 still exist; a literal zero-dependency Cloud Run service is not possible. No Google
 database is used. Atlas can be hosted on AWS if you want the database outside GCP entirely.
 
-The existing background worker needs continuously allocated CPU and minimum **one**
-instance. This is a small, single-instance configuration, **not scale-to-zero/free
-hosting**. Scaling to zero safely requires a different request/job execution design.
-Both Cloud Run and image storage can incur charges. Model and Atlas limits are separate.
-Choose billing alerts before leaving the app running. See [Cloud Run pricing](https://cloud.google.com/run/pricing).
+Cloud Run scales from zero to one instance. A dashboard request or WhatsApp webhook
+wakes it. The dashboard suspends polling while hidden or after five minutes without
+interaction. Reload tabs opened before deployment to pick up this change.
+
+Instance-based billing keeps CPU available after HTTP responses for the MongoDB
+worker. Cloud Run can bill for idle time (up to about 15 minutes after traffic).
+A cold start takes longer. Only HTTP traffic wakes the service. Work interrupted by
+shutdown, including pending retries, resumes on the next wake. Keep scheduled tasks
+off this worker if they require a guaranteed deadline. Model overrides stored on the
+instance reset when it stops. Configure the production default through GitHub.
+Atlas, image storage and AI usage have separate limits. See [Cloud Run billing](https://cloud.google.com/run/docs/configuring/billing-settings).
 
 ## 1. MongoDB Atlas setup
 
