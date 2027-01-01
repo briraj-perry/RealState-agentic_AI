@@ -4,6 +4,14 @@
 set -euo pipefail
 project=gen-lang-client-0081910278
 name="Estate AI - AILearning monthly spend"
+# The billing APIs are disabled by default on some projects. Enable only
+# these two services on the app project, using the caller's existing access.
+enabled=$(gcloud services list --enabled --project="$project" --format='value(config.name)' --quiet)
+for api in cloudbilling.googleapis.com billingbudgets.googleapis.com; do
+  if ! grep -Fxq "$api" <<< "$enabled"; then
+    gcloud services enable "$api" --project="$project" --quiet
+  fi
+done
 account=$(gcloud billing projects describe "$project" --project="$project" --format='value(billingAccountName)' --quiet)
 [[ "$account" == billingAccounts/* ]] || { echo 'No linked billing account visible.' >&2; exit 1; }
 account=${account#billingAccounts/}
