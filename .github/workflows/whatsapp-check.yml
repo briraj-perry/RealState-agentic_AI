@@ -55,6 +55,7 @@ jobs:
           app = check('App', 'app?fields=id,name')
           if app.get('name'):
               print('App matches:', app['name'] == 'Estate AI Dev')
+          data = {}
           app_id = app.get('id', '')
           secret = os.environ.get('APP_SECRET', '')
           if re.fullmatch(r'[0-9]+', app_id) and secret:
@@ -73,4 +74,26 @@ jobs:
           if 'data' in result:
               for scope in ('whatsapp_business_messaging','whatsapp_business_management'):
                   print(scope, 'granted' if any(x.get('permission') == scope and x.get('status') == 'granted' for x in result['data']) else 'not confirmed')
+          # Inspect only template metadata for the account containing the test sender.
+          accounts = check('Accounts','me/assigned_whatsapp_business_accounts?fields=id')
+          ids = {a.get('id') for a in accounts.get('data', [])}
+          for grant in data.get('granular_scopes', []):
+              if grant.get('scope') == 'whatsapp_business_management':
+                  ids.update(grant.get('target_ids', []))
+          for account in ids:
+              if not re.fullmatch(r'[0-9]+', str(account)):
+                  continue
+              phones = check('Numbers', account+'/phone_numbers?fields=id')
+              if not any(n['id'] == phone for n in phones.get('data', [])):
+                  continue
+              templates = check('Templates', account+'/message_templates?fields=name,language,status,components&limit=100')
+              for t in templates.get('data', []):
+                  name = t.get('name','')
+                  if t.get('status') != 'APPROVED' or not re.fullmatch('[a-z0-9_]{1,100}',name):
+                      continue
+                  if 'order' not in name and not any('order' in part.get('text','').lower() for part in t.get('components',[])):
+                      continue
+                  if re.fullmatch(r'[a-z]{2,3}(_[A-Z]{2})?', t.get('language','')):
+                      print('Order template:',name,t['language'], 'variable count',sum(part.get('text','').count('{{') for part in t.get('components',[])))
+              break
           PY
