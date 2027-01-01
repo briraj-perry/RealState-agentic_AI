@@ -11,20 +11,22 @@ jobs:
       - name: Check access without sending messages
         env:
           TOKEN: ${{ secrets.WHATSAPP_ACCESS_TOKEN }}
+          APP_SECRET: ${{ secrets.WHATSAPP_APP_SECRET }}
           PHONE_ID: ${{ vars.WHATSAPP_PHONE_NUMBER_ID }}
           VERSION: ${{ vars.WHATSAPP_GRAPH_VERSION }}
         run: |
           python3 - <<'PY'
           import http.client, json, os, re
+          from urllib.parse import quote
           token, phone, version = (os.environ[k] for k in ('TOKEN','PHONE_ID','VERSION'))
           if not re.fullmatch(r'[0-9]+', phone) or not re.fullmatch(r'v[0-9]+\.[0-9]+', version):
               raise SystemExit('Invalid sender configuration')
           if not token or not token.isascii() or any(c.isspace() for c in token):
               raise SystemExit('Missing token or invalid characters')
-          def check(label, path):
+          def check(label, path, credential=token):
               conn = http.client.HTTPSConnection('graph.facebook.com', timeout=15)
               try:
-                  conn.request('GET', f'/{version}/{path}', headers={'Authorization':'Bearer '+token})
+                  conn.request('GET', f'/{version}/{path}', headers={'Authorization':'Bearer '+credential})
                   r = conn.getresponse()
                   d = json.loads(r.read())
                   err = d.get('error', {})
@@ -43,6 +45,30 @@ jobs:
           for key in ('status','code_verification_status'):
               if details.get(key) in ('CONNECTED','DISCONNECTED','BANNED','RESTRICTED','PENDING','VERIFIED','NOT_VERIFIED','EXPIRED','UNVERIFIED','FLAGGED','OFFLINE'):
                   print(key, details[key])
+          number = check('Number', phone+'?fields=display_phone_number')
+          if number.get('display_phone_number'):
+              digits = re.sub(r'[^0-9]', '', number['display_phone_number'])
+              print('Test sender matches:', digits == '15551339888')
+          identity = check('Identity', 'me?fields=id,name')
+          if identity.get('name'):
+              print('System user matches:', identity['name'] == 'HukamConnect')
+          app = check('App', 'app?fields=id,name')
+          if app.get('name'):
+              print('App matches:', app['name'] == 'Estate AI Dev')
+          app_id = app.get('id', '')
+          secret = os.environ.get('APP_SECRET', '')
+          if re.fullmatch(r'[0-9]+', app_id) and secret:
+              # Meta's debugger requires app authentication. Keep both credentials
+              # in this process and never output requests, response bodies or IDs.
+              data = check('Debugger', 'debug_token?input_token='+quote(token,safe=''),
+                           app_id+'|'+secret).get('data', {})
+              if data:
+                  print('Token valid:', data.get('is_valid') is True)
+                  print('Token app matches:', data.get('app_id') == app_id)
+                  if 'expires_at' in data:
+                      print('Token has no scheduled expiration:', data['expires_at'] == 0)
+                  if 'data_access_expires_at' in data:
+                      print('Data access has no scheduled expiration:', data['data_access_expires_at'] == 0)
           result = check('Permissions','me/permissions')
           if 'data' in result:
               for scope in ('whatsapp_business_messaging','whatsapp_business_management'):
