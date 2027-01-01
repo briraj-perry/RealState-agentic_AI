@@ -1,0 +1,62 @@
+name: One-time WhatsApp order comparison
+on: workflow_dispatch
+permissions: {}
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: production
+    steps:
+      - name: Compare original order template once
+        env:
+          TOKEN: ${{ secrets.WHATSAPP_ACCESS_TOKEN }}
+          ADMIN: ${{ secrets.ADMIN_API_KEY }}
+          PHONE_ID: ${{ vars.WHATSAPP_PHONE_NUMBER_ID }}
+          VERSION: ${{ vars.WHATSAPP_GRAPH_VERSION }}
+        run: |
+          python3 - <<'PY'
+          import http.client, json, os, re, time
+          phone, version = os.environ['PHONE_ID'], os.environ['VERSION']
+          assert re.fullmatch('[0-9]+',phone) and re.fullmatch(r'v[0-9]+\.[0-9]+',version)
+          def request(path, *, dashboard=False, body=None):
+              host = 'estate-ai-879940632641.asia-south1.run.app' if dashboard else 'graph.facebook.com'
+              headers = {'X-API-Key':os.environ['ADMIN']} if dashboard else {'Authorization':'Bearer '+os.environ['TOKEN']}
+              conn = http.client.HTTPSConnection(host,timeout=30)
+              if body is not None:
+                  headers['Content-Type']='application/json'
+              try:
+                  conn.request('GET' if body is None else 'POST',path,body=body,headers=headers)
+                  r=conn.getresponse()
+                  payload=json.loads(r.read())
+                  if body is None and r.status!=200:
+                      raise SystemExit('Preflight unavailable')
+                  return r.status,payload
+              except Exception:
+                  raise SystemExit('Request interrupted. Do not retry.')
+              finally:
+                  conn.close()
+          base='/'+version+'/'+phone
+          _,sender=request(base+'?fields=display_phone_number')
+          if re.sub('[^0-9]','',sender['display_phone_number'])!='15551339888':
+              raise SystemExit('Unexpected sender')
+          _,rows=request('/api/conversations',dashboard=True)
+          targets=[row['phone'] for row in rows if re.fullmatch(r'91[0-9]{6}9377',row['phone'])]
+          if len(targets)!=1:
+              raise SystemExit('Recipient check failed')
+          recipient=targets[0]
+          _,chat=request('/api/conversations/'+recipient,dashboard=True)
+          if chat['paused'] or chat['opted_out'] or not 0<=time.time()-chat['last_inbound']<86400:
+              raise SystemExit('Recipient unavailable')
+          if not any(o['id']=='human:estate_delivery_20270101_101330' for o in chat['outbox']):
+              raise SystemExit('Original test missing')
+          template={"name":"jaspers_market_order_confirmation_v1","language":{"code":"en_US"},"components":[{"type":"body","parameters":[{"type":"text","text":"John Doe"},{"type":"text","text":"123456"},{"type":"text","text":"Jan 1, 2027"}]}]}
+          body=json.dumps(dict(messaging_product='whatsapp',to=recipient,type='template',template=template))
+          print('Submitting one order test',flush=True)
+          status,payload=request(base+'/messages',body=body)
+          error=payload.get('error',{})
+          print('Order HTTP',status,'codes',[error[k] for k in ('code','error_subcode') if type(error.get(k)) is int])
+          if not payload.get('messages',[{}])[0].get('id'):
+              raise SystemExit('No message acceptance confirmed')
+          print('Order accepted by Meta')
+          PY
