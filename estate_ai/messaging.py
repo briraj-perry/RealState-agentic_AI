@@ -1,6 +1,31 @@
 import httpx
 
 
+def meta_error_code(error):
+    """Never persist Meta's free text, tokens, URLs or recipient details."""
+    if not isinstance(error, dict):
+        return ""
+    code, subcode = error.get("code"), error.get("error_subcode")
+    if type(code) is not int or not 0 <= code <= 9999999:
+        return ""
+    suffix = f"/{subcode}" if type(subcode) is int and 0 <= subcode <= 9999999 else ""
+    return f"Meta {code}{suffix}"
+
+
+def send_failure(exc):
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return "delivery_unknown", type(exc).__name__
+    response = exc.response
+    try:
+        payload = response.json()
+    except (ValueError, RecursionError):
+        payload = None
+    code = meta_error_code(payload.get("error")) if isinstance(payload, dict) else ""
+    # Only an explicit Graph rejection is definitive. Never retry an ambiguous send.
+    rejected = response.is_client_error and response.status_code != 408 and code
+    return ("failed" if rejected else "delivery_unknown"), f"HTTP {response.status_code} {code}".strip()
+
+
 class WhatsAppClient:
     def __init__(self, settings):
         self.settings = settings

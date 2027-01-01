@@ -131,3 +131,38 @@ async def test_repeated_failure_pauses_and_recovery_does_not_resend(factory, set
     worker.recover()
     with factory() as session:
         assert session.get(Outbox, "interrupted").state == "delivery_unknown"
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "state", "reason"),
+    [
+        (400, {"error": {"code": 131030, "message": "private"}}, "failed", "HTTP 400 Meta 131030"),
+        (401, {"error": {"code": 190, "error_subcode": 463}}, "failed", "HTTP 401 Meta 190/463"),
+        (500, {"error": {"code": 2}}, "delivery_unknown", "HTTP 500 Meta 2"),
+        (400, {"error": {"code": "private"}}, "delivery_unknown", "HTTP 400"),
+    ],
+)
+async def test_send_failure_is_sanitized_and_never_retried(factory, settings, status, payload, state, reason):
+    import httpx
+
+    class Rejected:
+        calls = 0
+
+        async def send(self, phone, text):
+            self.calls += 1
+            request = httpx.Request("POST", "https://example.test/private")
+            httpx.Response(status, json=payload, request=request).raise_for_status()
+
+    settings.whatsapp_mode = "live"
+    with factory() as session:
+        session.add(Customer(phone=PHONE, last_inbound=now()))
+        session.add(Outbox(id="out", phone=PHONE, body="Test", channel="whatsapp"))
+        session.commit()
+    client = Rejected()
+    worker = Worker(factory, settings, whatsapp=client)
+    await worker.send_one()
+    await worker.send_one()
+    assert client.calls == 1
+    with factory() as session:
+        item = session.get(Outbox, "out")
+        assert (item.state, item.error) == (state, reason)

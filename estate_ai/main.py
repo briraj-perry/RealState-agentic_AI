@@ -28,6 +28,7 @@ from estate_ai.db import (
 from estate_ai.document_query import select
 from estate_ai.identity import company_name
 from estate_ai.inventory_import import register_inventory_import
+from estate_ai.messaging import meta_error_code
 from estate_ai.model_providers import model_status
 from estate_ai.photos import register_photos
 from estate_ai.property_templates import seed_demo_inventory, templates
@@ -432,6 +433,9 @@ def create_app(settings=None, factory=None, agent=None, whatsapp=None):
                                 state == "failed" or ranks.get(state, -1) > ranks.get(item.state, -1)
                             ):
                                 item.state = state
+                                errors = update.get("errors")
+                                if state == "failed" and isinstance(errors, list) and errors:
+                                    item.error = meta_error_code(errors[0]) or item.error
                         session.commit()
         except (ValueError, TypeError, KeyError, AttributeError, ValidationError):
             raise HTTPException(400, "Malformed webhook event") from None

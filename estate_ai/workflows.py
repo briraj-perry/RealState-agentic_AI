@@ -9,7 +9,7 @@ from estate_ai import apple_calendar
 from estate_ai.agent import EstateAgent
 from estate_ai.db import Audit, Customer, Job, Message, Outbox, Proposal, TestSession, now
 from estate_ai.document_query import or_, select
-from estate_ai.messaging import WhatsAppClient
+from estate_ai.messaging import WhatsAppClient, send_failure
 from estate_ai.schemas import HandoffArgs
 from estate_ai.tools import ToolService, confirm_proposal
 
@@ -225,11 +225,9 @@ class Worker:
                 item.state = "accepted"  # Provider accepted; not proof of delivery.
             except Exception as exc:  # noqa: BLE001 - Any transport failure can have an ambiguous side effect.
                 # A timeout may mean Meta accepted the message. Never blindly resend.
-                item.state = "delivery_unknown"
-                item.error = type(exc).__name__
-                session.add(
-                    Audit(phone=item.phone, action="dealer_alert", detail="WhatsApp send needs review")
-                )
+                item.state, item.error = send_failure(exc)
+                detail = f"WhatsApp send needs review ({item.error})"
+                session.add(Audit(phone=item.phone, action="dealer_alert", detail=detail))
             session.commit()
 
     async def run(self):

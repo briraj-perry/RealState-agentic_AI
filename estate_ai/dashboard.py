@@ -388,7 +388,7 @@ def register_dashboard(app, settings, admin):
             if row.paused and not row.opted_out:
                 if not last_human or (last_buyer and last_buyer.created > last_human.created):
                     followup_status = "reply_needed"
-                elif human_delivery and human_delivery.state == "delivery_unknown":
+                elif human_delivery and human_delivery.state in {"delivery_unknown", "failed"}:
                     followup_status = "delivery_review"
                 elif human_delivery and human_delivery.state == "suppressed":
                     followup_status = "reply_needed"
@@ -489,10 +489,10 @@ def register_dashboard(app, settings, admin):
                         select(func.count()).select_from(Property).where(Property.demo.is_(True))
                     ),
                     "issues": [
-                        {"phone": o.phone, "kind": "delivery_unknown", "created": o.created}
+                        {"phone": o.phone, "kind": o.state, "created": o.created}
                         for o in session.scalars(
                             select(Outbox)
-                            .where(Outbox.state == "delivery_unknown")
+                            .where(Outbox.state.in_(["delivery_unknown", "failed"]))
                             .order_by(Outbox.created.desc())
                             .limit(20)
                         )
